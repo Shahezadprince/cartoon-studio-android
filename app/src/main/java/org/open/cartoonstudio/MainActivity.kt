@@ -1,6 +1,5 @@
 package org.open.cartoonstudio
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -17,7 +16,6 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
@@ -30,13 +28,17 @@ class MainActivity : ComponentActivity() {
             selectedVideo = uri
             status.text = "Selected: ${uri.lastPathSegment ?: "video"}"
             convert.isEnabled = true
-            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            catch (_: Exception) { /* temporary grant remains valid for this run */ }
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+                // Some document providers only grant temporary access.
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.i(TAG, "Cartoon Studio started")
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -49,7 +51,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 0, 0, 12)
         }
         val subtitle = TextView(this).apply {
-            text = "Offline video → Hayao-inspired 2D stylisation\\n720p canvas · 12 FPS · original audio"
+            text = "Offline video → Hayao-inspired 2D stylisation\n720p canvas · 12 FPS · original audio"
             textSize = 15f
             setPadding(0, 0, 0, 28)
         }
@@ -86,28 +88,40 @@ class MainActivity : ComponentActivity() {
         convert.isEnabled = false
         progress.visibility = ProgressBar.VISIBLE
         progress.progress = 0
-        status.text = "Preparing video… Keep this app open."
+        status.text = "Starting conversion…"
+        Log.i(TAG, "Convert tapped; uri=$uri")
+
         lifecycleScope.launch {
             try {
                 val output = withContext(Dispatchers.IO) {
-                    VideoCartoonizer(this@MainActivity).convert(uri) { done, total ->
-                        runOnUiThread {
-                            progress.progress = if (total > 0) (done * 100 / total) else 0
-                            status.text = "Stylising frame $done of $total…"
+                    VideoCartoonizer(this@MainActivity).convert(
+                        uri,
+                        onStage = { stage ->
+                            Log.i(TAG, "Stage: $stage")
+                            runOnUiThread { status.text = stage }
+                        },
+                        onProgress = { done, total ->
+                            runOnUiThread {
+                                progress.progress = if (total > 0) done * 100 / total else 0
+                                status.text = "Stylising frame $done of $total…"
+                            }
                         }
-                    }
+                    )
                 }
-                status.text = "Finished. Saved to Movies/CartoonStudio/${output}"
-            } catch (e: OutOfMemoryError) {
-                Log.e("CartoonStudio", "Not enough memory while converting video", e)
-                status.text = "Not enough memory. Try a shorter video and close other apps."
-            } catch (e: Exception) {
-                Log.e("CartoonStudio", "Video conversion failed", e)
-                status.text = "Conversion failed: ${e.message ?: e.javaClass.simpleName}"
+                status.text = "Finished. Saved to Movies/CartoonStudio/$output"
+                Log.i(TAG, "Conversion completed: $output")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Conversion terminated: ${t.javaClass.name}: ${t.message}", t)
+                val detail = t.message ?: t.javaClass.simpleName
+                status.text = "Conversion stopped: $detail"
             } finally {
                 progress.visibility = ProgressBar.GONE
                 convert.isEnabled = selectedVideo != null
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "CartoonStudio"
     }
 }

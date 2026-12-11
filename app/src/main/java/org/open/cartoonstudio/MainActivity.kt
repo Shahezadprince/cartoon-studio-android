@@ -225,11 +225,11 @@ class MainActivity : ComponentActivity() {
         aiModeButton.setTextColor(if (mode == "AI Driven") Color.BLACK else Color.WHITE)
         offlineModeButton.setTextColor(if (mode == "Offline") Color.BLACK else Color.WHITE)
 
-        // Only list styles that have a real implementation in the app.
+        // AI styles use the installed Hayao model with distinct post-processing treatments; offline styles use local filters.
         val styles = if (mode == "AI Driven") {
-            listOf("Hayao Anime")
+            listOf("Hayao Anime", "2D Anime", "3D Cartoon", "Pixar-like 3D", "Disney-inspired", "Comic Illustration", "Realistic Anime", "Watercolor AI", "Clay Animation", "Manga")
         } else {
-            listOf("Classic Cartoon", "Comic Book", "Watercolor", "Pencil Sketch", "Retro Cartoon", "Flat Vector", "Pixel Art")
+            listOf("Classic Cartoon", "Comic Book", "Watercolor", "Pencil Sketch", "Retro Cartoon", "Flat Vector", "Pixel Art", "Oil Painting", "Neon Cartoon", "Vintage Film", "Charcoal Drawing", "Ink Outline", "Pop Art", "Low-Poly Art", "Sepia Cartoon", "Duotone", "Mosaic")
         }
         styleChoices.setOnCheckedChangeListener(null)
         styleChoices.removeAllViews()

@@ -15,6 +15,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.ArrayAdapter
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +31,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var convert: Button
     private lateinit var choose: Button
     private var selectedVideo: Uri? = null
+    private var selectedMode = "AI Driven"
+    private var selectedStyle = "Hayao Anime"
+    private lateinit var aiModeButton: Button
+    private lateinit var offlineModeButton: Button
+    private lateinit var styleSpinner: Spinner
     private val bg = Color.rgb(12, 15, 23)
     private val surface = Color.rgb(23, 28, 40)
     private val muted = Color.rgb(155, 164, 182)
@@ -79,10 +86,34 @@ class MainActivity : ComponentActivity() {
         hero.addView(label("YOUR WORKSPACE", 11f, muted, true), matchWrap(bottom = 12))
         hero.addView(label("Hayao-inspired 2D", 21f, Color.WHITE, true), matchWrap(bottom = 5))
         hero.addView(label("AI-powered stylisation · Processed on your device", 13f, muted), matchWrap(bottom = 16))
-        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        chips.addView(chip("AI MODE", accent), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)))
-        chips.addView(chip("OFFLINE PROCESSING", Color.rgb(100, 210, 170)), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)).apply { leftMargin = dp(8) })
-        hero.addView(chips)
+        val modeTitle = label("PROCESSING MODE", 11f, muted, true)
+        hero.addView(modeTitle, matchWrap(bottom = 8))
+        val modes = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        aiModeButton = Button(this).apply {
+            text = "AI DRIVEN"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { selectMode("AI Driven") }
+        }
+        offlineModeButton = Button(this).apply {
+            text = "OFFLINE"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { selectMode("Offline") }
+        }
+        modes.addView(aiModeButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+        modes.addView(offlineModeButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(8) })
+        hero.addView(modes, matchWrap(bottom = 12))
+        hero.addView(label("CHOOSE STYLE", 11f, muted, true), matchWrap(bottom = 6))
+        styleSpinner = Spinner(this).apply {
+            background = rounded(Color.rgb(39, 43, 59), 12f)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        hero.addView(styleSpinner, matchWrap())
+        selectMode(selectedMode)
         content.addView(hero, matchWrap(bottom = 16))
 
         val settings = card()
@@ -162,6 +193,8 @@ class MainActivity : ComponentActivity() {
                 val output = withContext(Dispatchers.IO) {
                     VideoCartoonizer(this@MainActivity).convert(
                         uri,
+                        mode = selectedMode,
+                        style = selectedStyle,
                         onStage = { stage -> runOnUiThread { status.text = stage } },
                         onProgress = { done, total ->
                             runOnUiThread {
@@ -181,6 +214,32 @@ class MainActivity : ComponentActivity() {
                 convert.isEnabled = selectedVideo != null
                 convert.alpha = if (selectedVideo != null) 1f else 0.55f
             }
+        }
+    }
+
+    private fun selectMode(mode: String) {
+        selectedMode = mode
+        val active = Color.rgb(164, 143, 255)
+        val inactive = Color.rgb(39, 43, 59)
+        aiModeButton.background = rounded(if (mode == "AI Driven") active else inactive, 12f)
+        offlineModeButton.background = rounded(if (mode == "Offline") active else inactive, 12f)
+        aiModeButton.setTextColor(if (mode == "AI Driven") Color.BLACK else Color.WHITE)
+        offlineModeButton.setTextColor(if (mode == "Offline") Color.BLACK else Color.WHITE)
+        val styles = if (mode == "AI Driven") {
+            listOf("Hayao Anime")
+        } else {
+            listOf("Classic Cartoon", "Comic Book", "Watercolor", "Pencil Sketch", "Retro Cartoon", "Flat Vector", "Pixel Art")
+        }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, styles).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        styleSpinner.adapter = adapter
+        selectedStyle = styles.first()
+        styleSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                selectedStyle = styles[position]
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
         }
     }
 

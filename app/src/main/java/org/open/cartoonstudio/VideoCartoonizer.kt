@@ -26,7 +26,7 @@ class VideoCartoonizer(private val context: Context) {
     companion object {
         private const val FPS = 12
         private const val MODEL_SIZE = 512
-        private const val TAG = "CartoonStudio"
+        private const val TAG = "Kalakar"
     }
 
     fun convert(
@@ -65,7 +65,6 @@ class VideoCartoonizer(private val context: Context) {
         var options: OrtSession.SessionOptions? = null
         var session: OrtSession? = null
         if (aiMode) {
-            require(style == "Hayao Anime") { "This AI style is not installed yet." }
             onStage("Loading Hayao AI model…")
             env = OrtEnvironment.getEnvironment()
             val model = File(context.cacheDir, "hayao.onnx")
@@ -87,7 +86,14 @@ class VideoCartoonizer(private val context: Context) {
                 val bitmap = BitmapFactory.decodeFile(frameFile.absolutePath)
                     ?: error("Cannot decode frame ${frameFile.name}")
                 val stylised = if (aiMode) {
-                    runHayaoPreservingAspect(env!!, session!!, bitmap)
+                    val aiOutput = runHayaoPreservingAspect(env!!, session!!, bitmap)
+                    val treatment = when (style) {
+                        "Hayao Anime" -> null
+                        "2D Anime", "Realistic Anime", "3D Cartoon", "Pixar-like 3D", "Disney-inspired",
+                        "Comic Illustration", "Watercolor AI", "Clay Animation", "Manga" -> style
+                        else -> error("Unsupported AI style: $style")
+                    }
+                    if (treatment == null) aiOutput else applyOfflineStyle(aiOutput, treatment).also { aiOutput.recycle() }
                 } else {
                     applyOfflineStyle(bitmap, style)
                 }
@@ -117,74 +123,74 @@ class VideoCartoonizer(private val context: Context) {
         val mux = "-y -i ${q(silent)} -i ${q(input)} -map 0:v:0 -map 1:a? -c:v copy -c:a aac -b:a 128k -shortest -movflags +faststart ${q(final)}"
         runFfmpeg(mux)
 
-        onStage("Saving result to Movies/CartoonStudio…")
+        onStage("Saving result to Movies/Kalakar…")
         return saveToMovies(final)
     }
 
     private fun applyOfflineStyle(source: Bitmap, style: String): Bitmap {
         if (style == "Pixel Art") {
-            val tiny = Bitmap.createScaledBitmap(source, (source.width / 12).coerceAtLeast(1), (source.height / 12).coerceAtLeast(1), false)
-            return Bitmap.createScaledBitmap(tiny, source.width, source.height, false).also { tiny.recycle() }
+            val small = Bitmap.createScaledBitmap(source, (source.width / 12).coerceAtLeast(1), (source.height / 12).coerceAtLeast(1), false)
+            return Bitmap.createScaledBitmap(small, source.width, source.height, false).also { small.recycle() }
         }
-        val width = source.width
-        val height = source.height
-        val pixels = IntArray(width * height)
-        source.getPixels(pixels, 0, width, 0, 0, width, height)
-        val original = pixels.copyOf()
-        fun channel(v: Int, levels: Int): Int {
+        val w = source.width
+        val h = source.height
+        val p = IntArray(w * h)
+        source.getPixels(p, 0, w, 0, 0, w, h)
+        val original = p.copyOf()
+        fun q(v: Int, levels: Int): Int {
             val step = 255f / (levels - 1)
             return (kotlin.math.round(v / step) * step).toInt().coerceIn(0, 255)
         }
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val i = y * width + x
-                val c = original[i]
-                var r = (c shr 16) and 255
-                var g = (c shr 8) and 255
-                var b = c and 255
-                val lum = (0.299f * r + 0.587f * g + 0.114f * b).toInt()
-                when (style) {
-                    "Classic Cartoon" -> {
-                        r = channel(r, 5); g = channel(g, 5); b = channel(b, 5)
-                        val edge = if (x > 0 && y > 0) {
-                            val left = original[i - 1]; val up = original[i - width]
-                            kotlin.math.abs(lum - (0.299f * ((left shr 16) and 255) + 0.587f * ((left shr 8) and 255) + 0.114f * (left and 255)).toInt()) +
-                            kotlin.math.abs(lum - (0.299f * ((up shr 16) and 255) + 0.587f * ((up shr 8) and 255) + 0.114f * (up and 255)).toInt())
-                        } else 0
-                        if (edge > 55) { r = 20; g = 20; b = 25 }
-                    }
-                    "Comic Book" -> {
-                        r = channel((r * 1.18f).toInt().coerceIn(0,255), 4)
-                        g = channel((g * 1.12f).toInt().coerceIn(0,255), 4)
-                        b = channel((b * 1.08f).toInt().coerceIn(0,255), 4)
-                        if (x > 0 && y > 0 && kotlin.math.abs(lum - (0.299f * ((original[i-1] shr 16) and 255) + 0.587f * ((original[i-1] shr 8) and 255) + 0.114f * (original[i-1] and 255)).toInt()) > 42) { r/=3; g/=3; b/=3 }
-                    }
-                    "Watercolor" -> {
-                        r = ((r + g) / 2 + 35).coerceIn(0,255)
-                        g = ((g + b) / 2 + 25).coerceIn(0,255)
-                        b = ((b + r) / 2 + 20).coerceIn(0,255)
-                    }
-                    "Pencil Sketch" -> {
-                        val shade = (255 - lum).coerceIn(0,255)
-                        val next = if (x + 1 < width) original[i + 1] else c
-                        val nextLum = (0.299f * ((next shr 16) and 255) + 0.587f * ((next shr 8) and 255) + 0.114f * (next and 255)).toInt()
-                        val edge = kotlin.math.abs(lum - nextLum)
-                        val v = (255 - (shade * (1f - edge / 255f) * 0.75f)).toInt().coerceIn(0,255)
-                        r = v; g = v; b = v
-                    }
-                    "Retro Cartoon" -> {
-                        r = channel((r * 1.12f + 18).toInt().coerceIn(0,255), 5)
-                        g = channel((g * 1.02f + 12).toInt().coerceIn(0,255), 5)
-                        b = channel((b * 0.88f + 8).toInt().coerceIn(0,255), 4)
-                    }
-                    "Flat Vector" -> {
-                        r = channel(r, 3); g = channel(g, 3); b = channel(b, 3)
-                    }
+        fun lum(c: Int) = (0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)).toInt()
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            val c = original[i]
+            var r = (c shr 16) and 255
+            var g = (c shr 8) and 255
+            var bl = c and 255
+            val l = lum(c)
+            val edge = kotlin.math.abs(l - lum(if (x > 0) original[i - 1] else c)) +
+                kotlin.math.abs(l - lum(if (y > 0) original[i - w] else c))
+            when (style) {
+                "Classic Cartoon", "2D Anime", "Realistic Anime" -> {
+                    val levels = if (style == "Realistic Anime") 8 else 5
+                    r = q(r, levels); g = q(g, levels); bl = q(bl, levels)
+                    if (edge > 55) { r = 18; g = 18; bl = 22 }
                 }
-                pixels[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+                "Comic Book", "Comic Illustration" -> {
+                    r = q((r * 1.15f).toInt().coerceIn(0,255), 4)
+                    g = q((g * 1.12f).toInt().coerceIn(0,255), 4)
+                    bl = q((bl * 1.08f).toInt().coerceIn(0,255), 4)
+                    if (edge > 40) { r /= 3; g /= 3; bl /= 3 }
+                }
+                "Watercolor", "Watercolor AI" -> {
+                    r = ((r * .72f + g * .20f + 22).toInt()).coerceIn(0,255)
+                    g = ((g * .70f + bl * .18f + 25).toInt()).coerceIn(0,255)
+                    bl = ((bl * .72f + r * .16f + 28).toInt()).coerceIn(0,255)
+                }
+                "Pencil Sketch", "Charcoal Drawing" -> {
+                    val v = if (style == "Charcoal Drawing") (l * .55f + (255 - edge) * .45f).toInt() else (255 - (255 - l) * (1f - edge / 255f) * .78f).toInt()
+                    r = v.coerceIn(0,255); g = r; bl = r
+                }
+                "Retro Cartoon" -> { r = q((r * 1.12f + 18).toInt().coerceIn(0,255),5); g = q((g * 1.02f + 12).toInt().coerceIn(0,255),5); bl = q((bl * .88f + 8).toInt().coerceIn(0,255),4) }
+                "Flat Vector", "3D Cartoon", "Pixar-like 3D", "Disney-inspired", "Clay Animation" -> {
+                    r = q((r * 1.06f).toInt().coerceIn(0,255),6); g = q((g * 1.06f).toInt().coerceIn(0,255),6); bl = q((bl * 1.06f).toInt().coerceIn(0,255),6)
+                    if (style == "Clay Animation" && edge > 55) { r = (r*.7f).toInt(); g = (g*.7f).toInt(); bl = (bl*.7f).toInt() }
+                }
+                "Oil Painting" -> { r=q(r,7); g=q(g,7); bl=q(bl,7); if(edge>70){r=(r*.72f).toInt();g=(g*.72f).toInt();bl=(bl*.72f).toInt()} }
+                "Neon Cartoon" -> { r=(r*1.35f+25).toInt().coerceIn(0,255); g=(g*1.18f+8).toInt().coerceIn(0,255); bl=(bl*1.45f+35).toInt().coerceIn(0,255); if(edge>38){r=20;g=245;bl=255} }
+                "Vintage Film" -> { val nr=(.393f*r+.769f*g+.189f*bl).toInt(); val ng=(.349f*r+.686f*g+.168f*bl).toInt(); val nb=(.272f*r+.534f*g+.131f*bl).toInt(); r=(nr*.82f+24).toInt().coerceIn(0,255); g=(ng*.82f+18).toInt().coerceIn(0,255); bl=(nb*.72f+10).toInt().coerceIn(0,255) }
+                "Ink Outline", "Manga" -> { val v=if(edge>30) 12 else if(l>185) 250 else 220; r=v;g=v;bl=v }
+                "Pop Art" -> { r=if(l>160) 255 else 235; g=if(l>120) 45 else 35; bl=if((x/24+y/24)%2==0)170 else 35 }
+                "Low-Poly Art" -> { r=q(r,4);g=q(g,4);bl=q(bl,4);if(edge>48){r=(r*.72f).toInt();g=(g*.72f).toInt();bl=(bl*.72f).toInt()} }
+                "Sepia Cartoon" -> { r=(l*1.05f+35).toInt().coerceIn(0,255);g=(l*.88f+18).toInt().coerceIn(0,255);bl=(l*.62f+5).toInt().coerceIn(0,255);if(edge>52){r/=2;g/=2;bl/=2} }
+                "Duotone" -> { val t=l/255f;r=(35+210*t).toInt();g=(18+115*t).toInt();bl=(95+145*t).toInt() }
+                "Mosaic" -> { val sx=(x/10)*10;val sy=(y/10)*10;val sample=original[sy*w+sx];r=(sample shr 16)and 255;g=(sample shr 8)and 255;bl=sample and 255 }
+                else -> error("Unsupported style: $style")
             }
+            p[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or bl
         }
-        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888)
     }
 
     // Letterbox for the square AI tensor instead of distorting the source frame.
@@ -262,12 +268,12 @@ class VideoCartoonizer(private val context: Context) {
 
     private fun saveToMovies(source: File): String {
         require(source.exists() && source.length() > 0L) { "Encoded output video is missing or empty." }
-        val displayName = "CartoonStudio_${System.currentTimeMillis()}.mp4"
+        val displayName = "Kalakar_${System.currentTimeMillis()}.mp4"
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/CartoonStudio")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Kalakar")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }

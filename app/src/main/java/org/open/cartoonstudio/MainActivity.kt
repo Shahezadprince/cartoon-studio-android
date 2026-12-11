@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
         }
         content.addView(eyebrow, matchWrap(bottom = 10))
 
-        val title = label("Cartoon Studio", 31f, Color.WHITE, true)
+        val title = label("Kalakar", 31f, Color.WHITE, true)
         content.addView(title, matchWrap(bottom = 5))
         content.addView(label("Turn your videos into animated artwork.", 14f, muted), matchWrap(bottom = 22))
 
@@ -171,9 +171,9 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
-                status.text = "Complete. Saved in Movies/CartoonStudio/$output"
+                status.text = "Complete. Saved in Movies/Kalakar/$output"
             } catch (t: Throwable) {
-                android.util.Log.e("CartoonStudio", "Conversion failed", t)
+                android.util.Log.e("Kalakar", "Conversion failed", t)
                 status.text = "Could not complete: ${t.message ?: t.javaClass.simpleName}"
             } finally {
                 progress.visibility = View.GONE

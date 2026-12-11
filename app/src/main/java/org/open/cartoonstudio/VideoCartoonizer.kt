@@ -24,7 +24,7 @@ import java.util.Locale
 
 class VideoCartoonizer(private val context: Context) {
     companion object {
-        private const val FPS = 12
+        private const val FPS = 10
         private const val MODEL_SIZE = 512
         private const val TAG = "Kalakar"
     }
@@ -47,7 +47,7 @@ class VideoCartoonizer(private val context: Context) {
         onStage("Reading video information…")
         val (sourceW, sourceH) = videoSize(input)
         // Preserve the source aspect ratio while capping the longest edge.
-        val scale = 1280.0 / maxOf(sourceW, sourceH)
+        val scale = 960.0 / maxOf(sourceW, sourceH)
         val outW = ((sourceW * scale).toInt().coerceAtLeast(2) / 2) * 2
         val outH = ((sourceH * scale).toInt().coerceAtLeast(2) / 2) * 2
         val framesDir = File(work, "frames").apply { mkdirs() }
@@ -72,7 +72,7 @@ class VideoCartoonizer(private val context: Context) {
                 model.outputStream().use { dst -> src.copyTo(dst) }
             }
             options = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(2)
+                setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
                 setInterOpNumThreads(1)
             }
             onStage("Initialising AI inference engine…")
@@ -115,7 +115,7 @@ class VideoCartoonizer(private val context: Context) {
 
         onStage("Encoding stylised video…")
         val silent = File(work, "silent.mp4")
-        val encode = "-y -framerate $FPS -i ${q(File(outputDir, "frame_%06d.png"))} -c:v mpeg4 -q:v 3 -pix_fmt yuv420p ${q(silent)}"
+        val encode = "-y -threads 0 -framerate $FPS -i ${q(File(outputDir, "frame_%06d.png"))} -c:v mpeg4 -threads 0 -q:v 3 -pix_fmt yuv420p ${q(silent)}"
         runFfmpeg(encode)
 
         onStage("Restoring original audio…")

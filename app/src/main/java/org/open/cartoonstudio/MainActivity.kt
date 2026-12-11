@@ -87,10 +87,10 @@ class MainActivity : ComponentActivity() {
 
         val settings = card()
         settings.setPadding(dp(18), dp(16), dp(18), dp(16))
-        settings.addView(label("EXPORT SETTINGS", 11f, muted, true), matchWrap(bottom = 12))
-        settings.addView(settingRow("Output resolution", "1080p Full HD"))
-        settings.addView(settingRow("Frame rate", "30 FPS"))
-        settings.addView(settingRow("Quality profile", "Balanced"))
+        settings.addView(label("TARGET EXPORT PROFILE · NEXT ENGINE UPDATE", 10f, muted, true), matchWrap(bottom = 12))
+        settings.addView(settingRow("Output resolution", "1080p · planned"))
+        settings.addView(settingRow("Frame rate", "30 FPS · planned"))
+        settings.addView(settingRow("Quality profile", "Balanced · planned"))
         settings.addView(settingRow("Audio", "Preserve original"))
         content.addView(settings, matchWrap(bottom = 18))
 

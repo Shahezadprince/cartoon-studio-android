@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
@@ -97,7 +98,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 status.text = "Finished. Saved to Movies/CartoonStudio/${output}"
+            } catch (e: OutOfMemoryError) {
+                Log.e("CartoonStudio", "Not enough memory while converting video", e)
+                status.text = "Not enough memory. Try a shorter video and close other apps."
             } catch (e: Exception) {
+                Log.e("CartoonStudio", "Video conversion failed", e)
                 status.text = "Conversion failed: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 progress.visibility = ProgressBar.GONE

@@ -22,7 +22,7 @@ import java.util.Locale
 class VideoCartoonizer(private val context: Context) {
     companion object {
         private const val FPS = 12
-        private const val MODEL_MAX = 512
+        private const val MODEL_SIZE = 512
     }
 
     fun convert(uri: Uri, onProgress: (Int, Int) -> Unit): String {
@@ -58,11 +58,9 @@ class VideoCartoonizer(private val context: Context) {
             frames.forEachIndexed { index, frameFile ->
                 val bitmap = BitmapFactory.decodeFile(frameFile.absolutePath)
                     ?: error("Cannot decode frame ${frameFile.name}")
-                val modelW = (MODEL_MAX * bitmap.width.toFloat() / maxOf(bitmap.width, bitmap.height))
-                    .toInt().coerceAtLeast(32).let { (it / 32) * 32 }
-                val modelH = (MODEL_MAX * bitmap.height.toFloat() / maxOf(bitmap.width, bitmap.height))
-                    .toInt().coerceAtLeast(32).let { (it / 32) * 32 }
-                val small = Bitmap.createScaledBitmap(bitmap, modelW, modelH, true)
+                // The bundled Hayao model is trained/exported for a fixed 512x512 NHWC tensor.
+                // Do not pass variable portrait/landscape tensor dimensions to this model.
+                val small = Bitmap.createScaledBitmap(bitmap, MODEL_SIZE, MODEL_SIZE, true)
                 val stylised = runModel(env, session, small)
                 val full = Bitmap.createScaledBitmap(stylised, outW, outH, true)
                 FileOutputStream(File(outputDir, frameFile.name)).use {
@@ -91,35 +89,44 @@ class VideoCartoonizer(private val context: Context) {
     }
 
     private fun runModel(env: OrtEnvironment, session: OrtSession, bitmap: Bitmap): Bitmap {
-        val width = bitmap.width
-        val height = bitmap.height
+        val width = MODEL_SIZE
+        val height = MODEL_SIZE
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        val data = FloatArray(1 * height * width * 3)
-        var p = 0
+
+        // AnimeGANv2 Hayao expects RGB, NHWC, float32 values normalised to [-1, 1].
+        val data = FloatArray(width * height * 3)
+        var offset = 0
         for (pixel in pixels) {
-            data[p++] = (((pixel shr 16) and 255) / 127.5f) - 1f
-            data[p++] = (((pixel shr 8) and 255) / 127.5f) - 1f
-            data[p++] = ((pixel and 255) / 127.5f) - 1f
+            data[offset++] = (((pixel shr 16) and 0xff) / 127.5f) - 1f
+            data[offset++] = (((pixel shr 8) and 0xff) / 127.5f) - 1f
+            data[offset++] = ((pixel and 0xff) / 127.5f) - 1f
         }
+
         val inputName = session.inputNames.first()
-        val outputName = session.outputNames.first()
-        val shape = longArrayOf(1, height.toLong(), width.toLong(), 3)
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { result ->
-                val out = result.get(outputName).orElseThrow().value as Array<Array<Array<FloatArray>>>
-                val outH = out[0].size
-                val outW = out[0][0].size
-                val outPixels = IntArray(outW * outH)
-                var i = 0
-                for (y in 0 until outH) for (x in 0 until outW) {
-                    val rgb = out[0][y][x]
-                    val r = (((rgb[0] + 1f) * 127.5f).toInt()).coerceIn(0, 255)
-                    val g = (((rgb[1] + 1f) * 127.5f).toInt()).coerceIn(0, 255)
-                    val b = (((rgb[2] + 1f) * 127.5f).toInt()).coerceIn(0, 255)
-                    outPixels[i++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+        OnnxTensor.createTensor(
+            env,
+            FloatBuffer.wrap(data),
+            longArrayOf(1, height.toLong(), width.toLong(), 3)
+        ).use { inputTensor ->
+            session.run(mapOf(inputName to inputTensor)).use { result ->
+                val outputTensor = result[0] as? OnnxTensor
+                    ?: error("Hayao model returned an unsupported output tensor.")
+                val output = outputTensor.floatBuffer
+                val expectedValues = width * height * 3
+                require(output.remaining() >= expectedValues) {
+                    "Unexpected Hayao output size: expected $expectedValues float values, got ${output.remaining()}."
                 }
-                return Bitmap.createBitmap(outPixels, outW, outH, Bitmap.Config.ARGB_8888)
+
+                // Read the flat NHWC output buffer, matching the reference Android processor.
+                val outputPixels = IntArray(width * height)
+                for (i in outputPixels.indices) {
+                    val r = (((output.get(i * 3) + 1f) * 127.5f).toInt()).coerceIn(0, 255)
+                    val g = (((output.get(i * 3 + 1) + 1f) * 127.5f).toInt()).coerceIn(0, 255)
+                    val b = (((output.get(i * 3 + 2) + 1f) * 127.5f).toInt()).coerceIn(0, 255)
+                    outputPixels[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                return Bitmap.createBitmap(outputPixels, width, height, Bitmap.Config.ARGB_8888)
             }
         }
     }

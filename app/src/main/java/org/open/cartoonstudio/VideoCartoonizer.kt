@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.util.Log
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import ai.onnxruntime.OnnxTensor
@@ -23,43 +24,53 @@ class VideoCartoonizer(private val context: Context) {
     companion object {
         private const val FPS = 12
         private const val MODEL_SIZE = 512
+        private const val TAG = "CartoonStudio"
     }
 
-    fun convert(uri: Uri, onProgress: (Int, Int) -> Unit): String {
+    fun convert(
+        uri: Uri,
+        onStage: (String) -> Unit,
+        onProgress: (Int, Int) -> Unit
+    ): String {
+        onStage("Copying selected video…")
         val work = File(context.cacheDir, "cartoon_${System.currentTimeMillis()}").apply { mkdirs() }
         val input = File(work, "input.mp4")
         context.contentResolver.openInputStream(uri)?.use { source ->
             input.outputStream().use { target -> source.copyTo(target) }
         } ?: error("Cannot read selected video.")
+        require(input.length() > 0L) { "Selected video is empty or inaccessible." }
 
+        onStage("Reading video information…")
         val (sourceW, sourceH) = videoSize(input)
         val outW = if (sourceW >= sourceH) 1280 else 720
         val outH = if (sourceW >= sourceH) 720 else 1280
         val framesDir = File(work, "frames").apply { mkdirs() }
         val outputDir = File(work, "styled").apply { mkdirs() }
 
+        onStage("Extracting video frames with FFmpeg…")
         val extract = "-y -i ${q(input)} -vf \"fps=$FPS,scale=$outW:$outH:force_original_aspect_ratio=decrease,pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2\" -vsync 0 ${q(File(framesDir, "frame_%06d.png"))}"
         runFfmpeg(extract)
         val frames = framesDir.listFiles { f -> f.extension.lowercase(Locale.US) == "png" }
             ?.sortedBy { it.name } ?: emptyList()
         require(frames.isNotEmpty()) { "No video frames could be extracted." }
 
+        onStage("Loading Hayao AI model…")
         val env = OrtEnvironment.getEnvironment()
         val model = File(context.cacheDir, "hayao.onnx")
         if (!model.exists()) context.assets.open("hayao.onnx").use { src ->
             model.outputStream().use { dst -> src.copyTo(dst) }
         }
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(3)
+            setIntraOpNumThreads(2)
             setInterOpNumThreads(1)
         }
+        onStage("Initialising AI inference engine…")
         val session = env.createSession(model.absolutePath, options)
         try {
             frames.forEachIndexed { index, frameFile ->
+                if (index == 0) onStage("AI model is running on the first frame…")
                 val bitmap = BitmapFactory.decodeFile(frameFile.absolutePath)
                     ?: error("Cannot decode frame ${frameFile.name}")
-                // The bundled Hayao model is trained/exported for a fixed 512x512 NHWC tensor.
-                // Do not pass variable portrait/landscape tensor dimensions to this model.
                 val small = Bitmap.createScaledBitmap(bitmap, MODEL_SIZE, MODEL_SIZE, true)
                 val stylised = runModel(env, session, small)
                 val full = Bitmap.createScaledBitmap(stylised, outW, outH, true)
@@ -78,13 +89,17 @@ class VideoCartoonizer(private val context: Context) {
             env.close()
         }
 
+        onStage("Encoding stylised video…")
         val silent = File(work, "silent.mp4")
         val encode = "-y -framerate $FPS -i ${q(File(outputDir, "frame_%06d.png"))} -c:v mpeg4 -q:v 3 -pix_fmt yuv420p ${q(silent)}"
         runFfmpeg(encode)
 
+        onStage("Restoring original audio…")
         val final = File(work, "final.mp4")
         val mux = "-y -i ${q(silent)} -i ${q(input)} -map 0:v:0 -map 1:a? -c:v copy -c:a aac -b:a 128k -shortest -movflags +faststart ${q(final)}"
         runFfmpeg(mux)
+
+        onStage("Saving result to Movies/CartoonStudio…")
         return saveToMovies(final)
     }
 
@@ -93,8 +108,6 @@ class VideoCartoonizer(private val context: Context) {
         val height = MODEL_SIZE
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-
-        // AnimeGANv2 Hayao expects RGB, NHWC, float32 values normalised to [-1, 1].
         val data = FloatArray(width * height * 3)
         var offset = 0
         for (pixel in pixels) {
@@ -115,10 +128,8 @@ class VideoCartoonizer(private val context: Context) {
                 val output = outputTensor.floatBuffer
                 val expectedValues = width * height * 3
                 require(output.remaining() >= expectedValues) {
-                    "Unexpected Hayao output size: expected $expectedValues float values, got ${output.remaining()}."
+                    "Unexpected Hayao output size: expected $expectedValues values, got ${output.remaining()}."
                 }
-
-                // Read the flat NHWC output buffer, matching the reference Android processor.
                 val outputPixels = IntArray(width * height)
                 for (i in outputPixels.indices) {
                     val r = (((output.get(i * 3) + 1f) * 127.5f).toInt()).coerceIn(0, 255)
@@ -138,10 +149,13 @@ class VideoCartoonizer(private val context: Context) {
             val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
             val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
             w to h
-        } finally { retriever.release() }
+        } finally {
+            retriever.release()
+        }
     }
 
     private fun saveToMovies(source: File): String {
+        require(source.exists() && source.length() > 0L) { "Encoded output video is missing or empty." }
         val displayName = "CartoonStudio_${System.currentTimeMillis()}.mp4"
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
@@ -153,13 +167,17 @@ class VideoCartoonizer(private val context: Context) {
         }
         val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("Could not create output video in gallery.")
-        context.contentResolver.openOutputStream(uri)?.use { output ->
-            source.inputStream().use { it.copyTo(output) }
-        } ?: error("Could not write output video.")
-        if (Build.VERSION.SDK_INT >= 29) {
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            context.contentResolver.update(uri, values, null, null)
+        try {
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                source.inputStream().use { it.copyTo(output) }
+            } ?: error("Could not write output video.")
+            if (Build.VERSION.SDK_INT >= 29) {
+                val completed = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                context.contentResolver.update(uri, completed, null, null)
+            }
+        } catch (t: Throwable) {
+            context.contentResolver.delete(uri, null, null)
+            throw t
         }
         return displayName
     }
@@ -167,6 +185,7 @@ class VideoCartoonizer(private val context: Context) {
     private fun q(file: File): String = "'" + file.absolutePath.replace("'", "'\\''") + "'"
 
     private fun runFfmpeg(command: String) {
+        Log.i(TAG, "FFmpeg command started")
         val session = FFmpegKit.execute(command)
         if (!ReturnCode.isSuccess(session.returnCode)) {
             error("FFmpeg failed: ${session.failStackTrace ?: session.allLogsAsString.takeLast(1200)}")

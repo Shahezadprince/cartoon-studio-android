@@ -8,6 +8,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.media.MediaMetadataRetriever
 import android.util.Log
 import com.arthenica.ffmpegkit.FFmpegKit
@@ -44,13 +46,15 @@ class VideoCartoonizer(private val context: Context) {
 
         onStage("Reading video information…")
         val (sourceW, sourceH) = videoSize(input)
-        val outW = if (sourceW >= sourceH) 1280 else 720
-        val outH = if (sourceW >= sourceH) 720 else 1280
+        // Preserve the source aspect ratio while capping the longest edge.
+        val scale = 1280.0 / maxOf(sourceW, sourceH)
+        val outW = ((sourceW * scale).toInt().coerceAtLeast(2) / 2) * 2
+        val outH = ((sourceH * scale).toInt().coerceAtLeast(2) / 2) * 2
         val framesDir = File(work, "frames").apply { mkdirs() }
         val outputDir = File(work, "styled").apply { mkdirs() }
 
         onStage("Extracting video frames with FFmpeg…")
-        val extract = "-y -i ${q(input)} -vf \"fps=$FPS,scale=$outW:$outH:force_original_aspect_ratio=decrease,pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2\" -vsync 0 ${q(File(framesDir, "frame_%06d.png"))}"
+        val extract = "-y -i ${q(input)} -vf \"fps=$FPS,scale=$outW:$outH:force_original_aspect_ratio=decrease\" -vsync 0 ${q(File(framesDir, "frame_%06d.png"))}"
         runFfmpeg(extract)
         val frames = framesDir.listFiles { f -> f.extension.lowercase(Locale.US) == "png" }
             ?.sortedBy { it.name } ?: emptyList()
@@ -83,12 +87,7 @@ class VideoCartoonizer(private val context: Context) {
                 val bitmap = BitmapFactory.decodeFile(frameFile.absolutePath)
                     ?: error("Cannot decode frame ${frameFile.name}")
                 val stylised = if (aiMode) {
-                    val small = Bitmap.createScaledBitmap(bitmap, MODEL_SIZE, MODEL_SIZE, true)
-                    try {
-                        runModel(env!!, session!!, small)
-                    } finally {
-                        if (small !== bitmap) small.recycle()
-                    }
+                    runHayaoPreservingAspect(env!!, session!!, bitmap)
                 } else {
                     applyOfflineStyle(bitmap, style)
                 }
@@ -188,6 +187,27 @@ class VideoCartoonizer(private val context: Context) {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
     }
 
+    // Letterbox for the square AI tensor instead of distorting the source frame.
+    private fun runHayaoPreservingAspect(env: OrtEnvironment, session: OrtSession, source: Bitmap): Bitmap {
+        val scale = minOf(MODEL_SIZE.toFloat() / source.width, MODEL_SIZE.toFloat() / source.height)
+        val scaledW = (source.width * scale).toInt().coerceAtLeast(1)
+        val scaledH = (source.height * scale).toInt().coerceAtLeast(1)
+        val left = (MODEL_SIZE - scaledW) / 2
+        val top = (MODEL_SIZE - scaledH) / 2
+        val resized = Bitmap.createScaledBitmap(source, scaledW, scaledH, true)
+        val square = Bitmap.createBitmap(MODEL_SIZE, MODEL_SIZE, Bitmap.Config.ARGB_8888)
+        Canvas(square).apply {
+            drawColor(android.graphics.Color.BLACK)
+            drawBitmap(resized, left.toFloat(), top.toFloat(), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        resized.recycle()
+        val inferred = try { runModel(env, session, square) } finally { square.recycle() }
+        val content = Bitmap.createBitmap(inferred, left, top, scaledW, scaledH)
+        inferred.recycle()
+        return if (content.width == source.width && content.height == source.height) content
+            else Bitmap.createScaledBitmap(content, source.width, source.height, true).also { content.recycle() }
+    }
+
     private fun runModel(env: OrtEnvironment, session: OrtSession, bitmap: Bitmap): Bitmap {
         val width = MODEL_SIZE
         val height = MODEL_SIZE
@@ -231,9 +251,10 @@ class VideoCartoonizer(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
-            w to h
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rotation == 90 || rotation == 270) rawH to rawW else rawW to rawH
         } finally {
             retriever.release()
         }

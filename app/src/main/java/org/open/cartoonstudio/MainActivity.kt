@@ -15,8 +15,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.ArrayAdapter
+import android.widget.RadioGroup
+import android.widget.RadioButton
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
     private var selectedStyle = "Hayao Anime"
     private lateinit var aiModeButton: Button
     private lateinit var offlineModeButton: Button
-    private lateinit var styleSpinner: Spinner
+    private lateinit var styleChoices: RadioGroup
     private val bg = Color.rgb(12, 15, 23)
     private val surface = Color.rgb(23, 28, 40)
     private val muted = Color.rgb(155, 164, 182)
@@ -107,12 +107,11 @@ class MainActivity : ComponentActivity() {
         modes.addView(aiModeButton, LinearLayout.LayoutParams(0, dp(44), 1f))
         modes.addView(offlineModeButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(8) })
         hero.addView(modes, matchWrap(bottom = 12))
-        hero.addView(label("CHOOSE STYLE", 11f, muted, true), matchWrap(bottom = 6))
-        styleSpinner = Spinner(this).apply {
-            background = rounded(Color.rgb(39, 43, 59), 12f)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+        hero.addView(label("SELECT A STYLE", 11f, muted, true), matchWrap(bottom = 8))
+        styleChoices = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
         }
-        hero.addView(styleSpinner, matchWrap())
+        hero.addView(styleChoices, matchWrap())
         selectMode(selectedMode)
         content.addView(hero, matchWrap(bottom = 16))
 
@@ -225,21 +224,36 @@ class MainActivity : ComponentActivity() {
         offlineModeButton.background = rounded(if (mode == "Offline") active else inactive, 12f)
         aiModeButton.setTextColor(if (mode == "AI Driven") Color.BLACK else Color.WHITE)
         offlineModeButton.setTextColor(if (mode == "Offline") Color.BLACK else Color.WHITE)
+
+        // Only list styles that have a real implementation in the app.
         val styles = if (mode == "AI Driven") {
             listOf("Hayao Anime")
         } else {
             listOf("Classic Cartoon", "Comic Book", "Watercolor", "Pencil Sketch", "Retro Cartoon", "Flat Vector", "Pixel Art")
         }
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, styles).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        styleSpinner.adapter = adapter
-        selectedStyle = styles.first()
-        styleSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                selectedStyle = styles[position]
+        styleChoices.setOnCheckedChangeListener(null)
+        styleChoices.removeAllViews()
+        styles.forEachIndexed { index, style ->
+            val option = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = style
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                buttonTintList = android.content.res.ColorStateList.valueOf(active)
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                background = rounded(Color.rgb(31, 37, 51), 10f)
+                layoutParams = RadioGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+                tag = style
             }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            styleChoices.addView(option)
+            if (index == 0) option.isChecked = true
+        }
+        selectedStyle = styles.first()
+        styleChoices.setOnCheckedChangeListener { group, checkedId ->
+            val selected = group.findViewById<RadioButton>(checkedId)
+            if (selected != null) selectedStyle = selected.tag as String
         }
     }
 

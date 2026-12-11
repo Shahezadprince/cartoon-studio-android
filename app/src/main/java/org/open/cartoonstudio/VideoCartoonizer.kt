@@ -29,6 +29,8 @@ class VideoCartoonizer(private val context: Context) {
 
     fun convert(
         uri: Uri,
+        mode: String,
+        style: String,
         onStage: (String) -> Unit,
         onProgress: (Int, Int) -> Unit
     ): String {
@@ -54,39 +56,56 @@ class VideoCartoonizer(private val context: Context) {
             ?.sortedBy { it.name } ?: emptyList()
         require(frames.isNotEmpty()) { "No video frames could be extracted." }
 
-        onStage("Loading Hayao AI model…")
-        val env = OrtEnvironment.getEnvironment()
-        val model = File(context.cacheDir, "hayao.onnx")
-        if (!model.exists()) context.assets.open("hayao.onnx").use { src ->
-            model.outputStream().use { dst -> src.copyTo(dst) }
+        val aiMode = mode == "AI Driven"
+        var env: OrtEnvironment? = null
+        var options: OrtSession.SessionOptions? = null
+        var session: OrtSession? = null
+        if (aiMode) {
+            require(style == "Hayao Anime") { "This AI style is not installed yet." }
+            onStage("Loading Hayao AI model…")
+            env = OrtEnvironment.getEnvironment()
+            val model = File(context.cacheDir, "hayao.onnx")
+            if (!model.exists()) context.assets.open("hayao.onnx").use { src ->
+                model.outputStream().use { dst -> src.copyTo(dst) }
+            }
+            options = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(2)
+                setInterOpNumThreads(1)
+            }
+            onStage("Initialising AI inference engine…")
+            session = env.createSession(model.absolutePath, options)
+        } else {
+            onStage("Preparing offline $style filter…")
         }
-        val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(2)
-            setInterOpNumThreads(1)
-        }
-        onStage("Initialising AI inference engine…")
-        val session = env.createSession(model.absolutePath, options)
         try {
             frames.forEachIndexed { index, frameFile ->
-                if (index == 0) onStage("AI model is running on the first frame…")
+                if (index == 0 && aiMode) onStage("Hayao AI model is running on the first frame…")
                 val bitmap = BitmapFactory.decodeFile(frameFile.absolutePath)
                     ?: error("Cannot decode frame ${frameFile.name}")
-                val small = Bitmap.createScaledBitmap(bitmap, MODEL_SIZE, MODEL_SIZE, true)
-                val stylised = runModel(env, session, small)
-                val full = Bitmap.createScaledBitmap(stylised, outW, outH, true)
+                val stylised = if (aiMode) {
+                    val small = Bitmap.createScaledBitmap(bitmap, MODEL_SIZE, MODEL_SIZE, true)
+                    try {
+                        runModel(env!!, session!!, small)
+                    } finally {
+                        if (small !== bitmap) small.recycle()
+                    }
+                } else {
+                    applyOfflineStyle(bitmap, style)
+                }
+                val full = if (stylised.width == outW && stylised.height == outH) stylised
+                    else Bitmap.createScaledBitmap(stylised, outW, outH, true)
                 FileOutputStream(File(outputDir, frameFile.name)).use {
                     full.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
                 bitmap.recycle()
-                if (small !== bitmap) small.recycle()
+                if (full !== stylised) full.recycle()
                 stylised.recycle()
-                full.recycle()
                 onProgress(index + 1, frames.size)
             }
         } finally {
-            session.close()
-            options.close()
-            env.close()
+            session?.close()
+            options?.close()
+            env?.close()
         }
 
         onStage("Encoding stylised video…")
@@ -101,6 +120,72 @@ class VideoCartoonizer(private val context: Context) {
 
         onStage("Saving result to Movies/CartoonStudio…")
         return saveToMovies(final)
+    }
+
+    private fun applyOfflineStyle(source: Bitmap, style: String): Bitmap {
+        if (style == "Pixel Art") {
+            val tiny = Bitmap.createScaledBitmap(source, (source.width / 12).coerceAtLeast(1), (source.height / 12).coerceAtLeast(1), false)
+            return Bitmap.createScaledBitmap(tiny, source.width, source.height, false).also { tiny.recycle() }
+        }
+        val width = source.width
+        val height = source.height
+        val pixels = IntArray(width * height)
+        source.getPixels(pixels, 0, width, 0, 0, width, height)
+        val original = pixels.copyOf()
+        fun channel(v: Int, levels: Int): Int {
+            val step = 255f / (levels - 1)
+            return (kotlin.math.round(v / step) * step).toInt().coerceIn(0, 255)
+        }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val i = y * width + x
+                val c = original[i]
+                var r = (c shr 16) and 255
+                var g = (c shr 8) and 255
+                var b = c and 255
+                val lum = (0.299f * r + 0.587f * g + 0.114f * b).toInt()
+                when (style) {
+                    "Classic Cartoon" -> {
+                        r = channel(r, 5); g = channel(g, 5); b = channel(b, 5)
+                        val edge = if (x > 0 && y > 0) {
+                            val left = original[i - 1]; val up = original[i - width]
+                            kotlin.math.abs(lum - (0.299f * ((left shr 16) and 255) + 0.587f * ((left shr 8) and 255) + 0.114f * (left and 255)).toInt()) +
+                            kotlin.math.abs(lum - (0.299f * ((up shr 16) and 255) + 0.587f * ((up shr 8) and 255) + 0.114f * (up and 255)).toInt())
+                        } else 0
+                        if (edge > 55) { r = 20; g = 20; b = 25 }
+                    }
+                    "Comic Book" -> {
+                        r = channel((r * 1.18f).toInt().coerceIn(0,255), 4)
+                        g = channel((g * 1.12f).toInt().coerceIn(0,255), 4)
+                        b = channel((b * 1.08f).toInt().coerceIn(0,255), 4)
+                        if (x > 0 && y > 0 && kotlin.math.abs(lum - (0.299f * ((original[i-1] shr 16) and 255) + 0.587f * ((original[i-1] shr 8) and 255) + 0.114f * (original[i-1] and 255)).toInt()) > 42) { r/=3; g/=3; b/=3 }
+                    }
+                    "Watercolor" -> {
+                        r = ((r + g) / 2 + 35).coerceIn(0,255)
+                        g = ((g + b) / 2 + 25).coerceIn(0,255)
+                        b = ((b + r) / 2 + 20).coerceIn(0,255)
+                    }
+                    "Pencil Sketch" -> {
+                        val shade = (255 - lum).coerceIn(0,255)
+                        val next = if (x + 1 < width) original[i + 1] else c
+                        val nextLum = (0.299f * ((next shr 16) and 255) + 0.587f * ((next shr 8) and 255) + 0.114f * (next and 255)).toInt()
+                        val edge = kotlin.math.abs(lum - nextLum)
+                        val v = (255 - (shade * (1f - edge / 255f) * 0.75f)).toInt().coerceIn(0,255)
+                        r = v; g = v; b = v
+                    }
+                    "Retro Cartoon" -> {
+                        r = channel((r * 1.12f + 18).toInt().coerceIn(0,255), 5)
+                        g = channel((g * 1.02f + 12).toInt().coerceIn(0,255), 5)
+                        b = channel((b * 0.88f + 8).toInt().coerceIn(0,255), 4)
+                    }
+                    "Flat Vector" -> {
+                        r = channel(r, 3); g = channel(g, 3); b = channel(b, 3)
+                    }
+                }
+                pixels[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
     }
 
     private fun runModel(env: OrtEnvironment, session: OrtSession, bitmap: Bitmap): Bitmap {
